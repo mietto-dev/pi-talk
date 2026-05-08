@@ -1,0 +1,3 @@
+extensions/pi-talk/.env
+node_modules
+*.tgz
