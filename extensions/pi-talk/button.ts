@@ -137,7 +137,7 @@ export class SpeechToTextOverlayButton implements Component {
 }
 
 function parseMouse(data: string): MouseEvent | null {
-  return parseSgrMouse(data) ?? parseLooseMouse(data);
+  return parseSgrMouse(data) ?? parseLooseMouse(data) ?? parseX10Mouse(data);
 }
 
 function parseSgrMouse(data: string): MouseEvent | null {
@@ -161,6 +161,21 @@ function parseLooseMouse(data: string): MouseEvent | null {
     col: Number(match[2]),
     row: Number(match[3]),
     kind: match[4] === "m" ? "release" : "press",
+  };
+}
+
+function parseX10Mouse(data: string): MouseEvent | null {
+  const match = /^\x1b\[M(.)(.)(.)$/s.exec(data);
+  if (!match) return null;
+
+  const button = match[1]!.charCodeAt(0) - 32;
+  const col = match[2]!.charCodeAt(0) - 32;
+  const row = match[3]!.charCodeAt(0) - 32;
+  return {
+    button,
+    col,
+    row,
+    kind: (button & 0b11) === 3 ? "release" : "press",
   };
 }
 
