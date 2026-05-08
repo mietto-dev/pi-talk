@@ -5,6 +5,7 @@ type ButtonState = "idle" | "recording" | "transcribing";
 type ButtonCallbacks = {
   onPressStart: () => Promise<void> | void;
   onPressStop: () => Promise<void> | void;
+  onDebug?: (message: string) => void;
 };
 
 type MouseEvent = {
@@ -22,12 +23,12 @@ export class SpeechToTextOverlayButton implements Component {
   private state: ButtonState = "idle";
   private inputCleanup: (() => void) | null = null;
   private pointerActive = false;
-  private lastWidth = 6;
+  private lastWidth = 7;
 
   constructor(
     private readonly tui: TUI,
     private readonly callbacks: ButtonCallbacks,
-    private readonly margin = { right: 2, bottom: 1 },
+    private readonly margin = { right: 1, bottom: 4 },
   ) {
     this.inputCleanup = this.tui.addInputListener((data: string) => this.handleGlobalInput(data));
     this.tui.terminal.write(ENABLE_MOUSE);
@@ -41,9 +42,13 @@ export class SpeechToTextOverlayButton implements Component {
 
   render(width: number): string[] {
     this.lastWidth = width;
-    const { bg, fg, emoji } = this.getVisualState();
-    const fill = (text = "") => `${bg}${fg}${this.center(text, width)}\x1b[0m`;
-    return [fill(), fill(emoji), fill()];
+    const label = this.getLabel();
+    const color = this.getColor();
+    return [
+      color("┌─────┐"),
+      color(`│${label}│`),
+      color("└─────┘"),
+    ];
   }
 
   invalidate(): void {}
@@ -56,13 +61,18 @@ export class SpeechToTextOverlayButton implements Component {
   }
 
   private handleGlobalInput(data: string): { consume?: boolean } | undefined {
-    const mouse = parseSgrMouse(data);
+    const mouse = parseMouse(data);
     if (!mouse) return undefined;
+    const inside = this.contains(mouse.col, mouse.row);
+    const primary = isPrimaryMouseButton(mouse.button);
+    this.callbacks.onDebug?.(
+      `overlay mouse kind=${mouse.kind} col=${mouse.col} row=${mouse.row} button=${mouse.button} primary=${primary} inside=${inside}`,
+    );
 
     if (
       mouse.kind === "press" &&
-      isPrimaryMouseButton(mouse.button) &&
-      this.contains(mouse.col, mouse.row)
+      primary &&
+      inside
     ) {
       if (this.state === "idle") {
         this.pointerActive = true;
@@ -103,16 +113,31 @@ export class SpeechToTextOverlayButton implements Component {
     return " ".repeat(left) + text + " ".repeat(right);
   }
 
-  private getVisualState(): { bg: string; fg: string; emoji: string } {
+  private getLabel(): string {
     switch (this.state) {
       case "recording":
-        return { bg: "\x1b[48;5;160m", fg: "\x1b[38;5;255m", emoji: "🔴" };
+        return " REC ";
       case "transcribing":
-        return { bg: "\x1b[48;5;178m", fg: "\x1b[38;5;16m", emoji: "⏳" };
+        return " ... ";
       default:
-        return { bg: "\x1b[48;5;34m", fg: "\x1b[38;5;16m", emoji: "🎙️" };
+        return " MIC ";
     }
   }
+
+  private getColor(): (text: string) => string {
+    switch (this.state) {
+      case "recording":
+        return (text) => `\x1b[38;5;196m${text}\x1b[0m`;
+      case "transcribing":
+        return (text) => `\x1b[38;5;178m${text}\x1b[0m`;
+      default:
+        return (text) => `\x1b[38;5;75m${text}\x1b[0m`;
+    }
+  }
+}
+
+function parseMouse(data: string): MouseEvent | null {
+  return parseSgrMouse(data) ?? parseLooseMouse(data) ?? parseX10Mouse(data);
 }
 
 function parseSgrMouse(data: string): MouseEvent | null {
@@ -124,6 +149,33 @@ function parseSgrMouse(data: string): MouseEvent | null {
     col: Number(match[2]),
     row: Number(match[3]),
     kind: match[4] === "m" ? "release" : "press",
+  };
+}
+
+function parseLooseMouse(data: string): MouseEvent | null {
+  const match = /^\x1b\[(\d+);(\d+);(\d+)([Mm])$/.exec(data);
+  if (!match) return null;
+
+  return {
+    button: Number(match[1]),
+    col: Number(match[2]),
+    row: Number(match[3]),
+    kind: match[4] === "m" ? "release" : "press",
+  };
+}
+
+function parseX10Mouse(data: string): MouseEvent | null {
+  const match = /^\x1b\[M(.)(.)(.)$/s.exec(data);
+  if (!match) return null;
+
+  const button = match[1]!.charCodeAt(0) - 32;
+  const col = match[2]!.charCodeAt(0) - 32;
+  const row = match[3]!.charCodeAt(0) - 32;
+  return {
+    button,
+    col,
+    row,
+    kind: (button & 0b11) === 3 ? "release" : "press",
   };
 }
 

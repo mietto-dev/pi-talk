@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import type { TUI } from "@mariozechner/pi-tui";
+import type { OverlayHandle, TUI } from "@mariozechner/pi-tui";
 import { SpeechToTextEditor } from "./pi-talk/editor.js";
+import { SpeechToTextOverlayButton } from "./pi-talk/button.js";
 import { FfmpegRecorder } from "./pi-talk/recorder.js";
 import { getOpenAIConfig, transcribeWithOpenAI } from "./pi-talk/transcriber.js";
 import type { SpeechState } from "./pi-talk/types.js";
@@ -10,8 +11,16 @@ import { spawn } from "node:child_process";
 
 const SHORTCUT = "ctrl+shift+r";
 const FFMPEG_PATH = "ffmpeg";
+const GLOBAL_CLEANUP_KEY = "__piSpeechToTextCleanup";
 
 export default function (pi: ExtensionAPI) {
+  const previousCleanup = (globalThis as Record<string, unknown>)[GLOBAL_CLEANUP_KEY];
+  if (typeof previousCleanup === "function") {
+    try {
+      (previousCleanup as () => void)();
+    } catch {}
+  }
+
   const recorder = new FfmpegRecorder(FFMPEG_PATH);
   let state: SpeechState = { kind: "idle" };
   let activeTui: TUI | undefined;
@@ -20,9 +29,14 @@ export default function (pi: ExtensionAPI) {
   let didReinstallAfterFirstInput = false;
   const startupTimers = new Set<ReturnType<typeof setTimeout>>();
   let debugNotifyCount = 0;
+  let mouseDebugNotifyCount = 0;
+  let overlayButton: SpeechToTextOverlayButton | undefined;
+  let overlayHandle: OverlayHandle | undefined;
+  let overlayEnabled = false;
 
   const syncEditorState = () => {
     currentEditor?.setState(state.kind);
+    overlayButton?.setState(state.kind);
     activeTui?.requestRender();
   };
 
@@ -35,6 +49,22 @@ export default function (pi: ExtensionAPI) {
     startupInputCleanup?.();
     startupInputCleanup = undefined;
     didReinstallAfterFirstInput = false;
+  };
+
+  const disposeEditor = () => {
+    overlayButton?.dispose?.();
+    overlayButton = undefined;
+    overlayHandle?.hide?.();
+    overlayHandle = undefined;
+    currentEditor?.dispose?.();
+    currentEditor = undefined;
+    activeTui = undefined;
+  };
+
+  const cleanupRuntime = () => {
+    clearStartupTimers();
+    clearStartupInputListener();
+    disposeEditor();
   };
 
   const scheduleInstall = (ctx: ExtensionContext, delay: number) => {
@@ -58,11 +88,44 @@ export default function (pi: ExtensionAPI) {
           return undefined;
         });
       }
+      overlayButton?.dispose?.();
+      overlayButton = undefined;
+      overlayHandle?.hide?.();
+      overlayHandle = undefined;
       currentEditor?.dispose?.();
       currentEditor = new SpeechToTextEditor(tui, theme, keybindings, {
         initialState: state.kind,
         onToggle: () => toggleRecording(ctx),
+        onDebug: (message) => {
+          if (mouseDebugNotifyCount >= 24) return;
+          mouseDebugNotifyCount += 1;
+          ctx.ui.notify(`[stt mouse] ${message}`, "info");
+        },
       });
+      if (overlayEnabled) {
+        overlayButton = new SpeechToTextOverlayButton(
+          tui,
+          {
+            onPressStart: () => toggleRecording(ctx),
+            onPressStop: () => toggleRecording(ctx),
+            onDebug: (message) => {
+              if (mouseDebugNotifyCount >= 24) return;
+              mouseDebugNotifyCount += 1;
+              ctx.ui.notify(`[stt mouse] ${message}`, "info");
+            },
+          },
+          { right: 1, bottom: 4 },
+        );
+        overlayButton.setState(state.kind);
+        overlayHandle = tui.showOverlay(overlayButton, {
+          width: 7,
+          maxHeight: 3,
+          anchor: "bottom-right",
+          offsetX: -1,
+          offsetY: -4,
+          nonCapturing: true,
+        });
+      }
       return currentEditor;
     });
     syncEditorState();
@@ -128,6 +191,7 @@ export default function (pi: ExtensionAPI) {
 
   const startRecording = async (ctx: ExtensionContext) => {
     debugNotifyCount = 0;
+    mouseDebugNotifyCount = 0;
     await ensureDependencies();
     const result = await recorder.start({
       onSilence: () => {
@@ -180,8 +244,10 @@ export default function (pi: ExtensionAPI) {
     await finishRecording(ctx, "manual");
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     if (!ctx.hasUI) return;
+    overlayEnabled = event.reason === "resume" || event.reason === "new" || event.reason === "fork";
+    mouseDebugNotifyCount = 0;
     clearStartupTimers();
     clearStartupInputListener();
     installEditor(ctx);
@@ -190,6 +256,14 @@ export default function (pi: ExtensionAPI) {
       scheduleInstall(ctx, delay);
     }
   });
+
+  pi.on("session_tree", async (_event, ctx) => {
+    if (!ctx.hasUI) return;
+    overlayEnabled = true;
+    installEditor(ctx);
+  });
+
+  (globalThis as Record<string, unknown>)[GLOBAL_CLEANUP_KEY] = cleanupRuntime;
 
   pi.on("session_shutdown", async () => {
     clearStartupTimers();
@@ -202,9 +276,10 @@ export default function (pi: ExtensionAPI) {
       await cleanupAudioFile(state.audioFile).catch(() => undefined);
     }
     state = { kind: "idle" };
-    currentEditor?.dispose?.();
-    currentEditor = undefined;
-    activeTui = undefined;
+    disposeEditor();
+    if ((globalThis as Record<string, unknown>)[GLOBAL_CLEANUP_KEY] === cleanupRuntime) {
+      delete (globalThis as Record<string, unknown>)[GLOBAL_CLEANUP_KEY];
+    }
   });
 
   pi.registerShortcut(SHORTCUT, {
