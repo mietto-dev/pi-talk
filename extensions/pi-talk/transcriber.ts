@@ -8,6 +8,7 @@ const OPENAI_TRANSCRIPTIONS_URL = "https://api.openai.com/v1/audio/transcription
 type OpenAIConfig = {
   apiKey: string;
   model: string;
+  language?: string;
 };
 
 export async function getOpenAIConfig(): Promise<OpenAIConfig> {
@@ -25,16 +26,21 @@ export async function getOpenAIConfig(): Promise<OpenAIConfig> {
       process.env.OPENAI_TRANSCRIPTION_MODEL ??
       env.OPENAI_TRANSCRIPTION_MODEL ??
       DEFAULT_OPENAI_MODEL,
+    language:
+      process.env.OPENAI_TRANSCRIPTION_LANGUAGE ??
+      env.OPENAI_TRANSCRIPTION_LANGUAGE ??
+      "pt",
   };
 }
 
 export async function transcribeWithOpenAI(audioFile: string): Promise<string> {
-  const { apiKey, model } = await getOpenAIConfig();
+  const { apiKey, model, language } = await getOpenAIConfig();
   const audio = await readFile(audioFile);
   const form = new FormData();
   form.set("file", new Blob([audio], { type: "audio/wav" }), basename(audioFile));
   form.set("model", model);
   form.set("response_format", "json");
+  if (language) form.set("language", language);
 
   const response = await fetch(OPENAI_TRANSCRIPTIONS_URL, {
     method: "POST",
